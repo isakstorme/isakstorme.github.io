@@ -1,1 +1,3 @@
 /engine/target
+# Built by engine/build.sh, and on GitHub by .github/workflows/pages.yml.
+/play/stormefish.wasm
