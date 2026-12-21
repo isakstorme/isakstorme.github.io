@@ -1,18 +1,19 @@
 /* Shared look for every page. */
 :root {
-  --bg: #22272b; --panel: #2c3338; --text: #e8eaeb; --muted: #93a0a8;
-  --accent: #8db36a; --border: #3d464d;
+  /* Colours of Lichess's dark theme. */
+  --bg: #161512; --panel: #262421; --text: #bababa; --muted: #8b8b8b;
+  --accent: #629924; --link: #3692e7; --border: #404040;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text);
        font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
-a { color: var(--accent); }
+a { color: var(--link); }
 header { border-bottom: 1px solid var(--border); background: var(--panel); }
 nav { max-width: 960px; margin: 0 auto; padding: 14px 20px; display: flex;
       gap: 24px; align-items: center; flex-wrap: wrap; }
 nav .name { font-weight: 700; color: var(--text); text-decoration: none; margin-right: auto; }
 nav a { color: var(--muted); text-decoration: none; }
-nav a:hover, nav a[aria-current="page"] { color: var(--text); }
+nav a:hover, nav a[aria-current="page"] { color: #e0e0e0; }
 .page { max-width: 760px; margin: 0 auto; padding: 40px 20px 60px; }
 h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 16px; }
 h2 { font-size: 1.3rem; margin: 36px 0 8px; }
@@ -20,6 +21,6 @@ h2 { font-size: 1.3rem; margin: 36px 0 8px; }
         padding: 18px 20px; margin: 14px 0; }
 .card h3 { margin: 0 0 6px; font-size: 1.1rem; }
 .card p { margin: 0 0 8px; color: var(--muted); }
-.button { display: inline-block; background: var(--accent); color: #1b1f22; font-weight: 600;
+.button { display: inline-block; background: var(--accent); color: #fff; font-weight: 600;
           padding: 8px 16px; border-radius: 6px; text-decoration: none; }
 footer { color: var(--muted); font-size: 14px; text-align: center; padding: 20px; }
