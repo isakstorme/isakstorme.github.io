@@ -28,6 +28,12 @@
            display: grid; grid-template-columns: 2.5em 1fr 1fr; align-content: start; }
   #moves i { color: #93a0a8; font-style: normal; }
   .note { color: var(--muted); font-size: 14px; margin: 0; }
+  .clocks { display: flex; gap: 8px; }
+  .clock { flex: 1; background: #1a1e21; border: 1px solid #3d464d; border-radius: 5px; padding: 6px 10px; }
+  .clock small { display: block; color: #93a0a8; font-size: 13px; }
+  .clock b { font: 600 26px/1.2 ui-monospace, "DejaVu Sans Mono", monospace; }
+  .clock.active { border-color: #8db36a; background: #2a3324; }
+  .clock.low b { color: #e0806e; }
 </style>
 </head>
 <body>
@@ -50,7 +56,27 @@
       <button id="white">New as White</button>
       <button id="black">New as Black</button>
     </div>
-    <label>Engine thinks for
+    <div class="clocks" id="clocks" hidden>
+      <div class="clock" id="clock-engine"><small>Stormefish</small><b></b></div>
+      <div class="clock" id="clock-me"><small>You</small><b></b></div>
+    </div>
+    <label>Time control
+      <select id="tc">
+        <option value="60+0">1+0 · Bullet</option>
+        <option value="120+1">2+1 · Bullet</option>
+        <option value="180+0">3+0 · Blitz</option>
+        <option value="180+2" selected>3+2 · Blitz</option>
+        <option value="300+0">5+0 · Blitz</option>
+        <option value="300+3">5+3 · Blitz</option>
+        <option value="600+0">10+0 · Rapid</option>
+        <option value="600+5">10+5 · Rapid</option>
+        <option value="900+10">15+10 · Rapid</option>
+        <option value="1800+0">30+0 · Classical</option>
+        <option value="none">No clock</option>
+      </select>
+    </label>
+    <p class="note" id="tc-note" hidden>The new time control starts with the next game.</p>
+    <label id="fixed" hidden>Engine thinks for
       <select id="ms">
         <option value="100">0.1 s</option>
         <option value="1000" selected>1 s</option>
@@ -70,6 +96,9 @@
 const $ = id => document.getElementById(id);
 const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 let moves = [], me = "w", state = null, selected = null, game = 0;
+// Clocks: tc is the game's time control ({ base, inc } in ms) or null for no
+// clock. Each side's clock starts after its first move, as on Lichess.
+let tc = null, clock = { w: 0, b: 0 }, since = 0, flag = null;
 
 // The engine runs in a Web Worker (stormefish-worker.js and stormefish.wasm).
 const worker = new Worker("stormefish-worker.js");
@@ -80,10 +109,74 @@ worker.onmessage = ({ data }) => {
   pending.delete(data.id);
   data.error ? reject(new Error(data.error)) : resolve(data.result);
 };
-const ask = (kind, moves = "", ms = 0) => new Promise((resolve, reject) => {
+const ask = (kind, moves = "", ms = 0, clock = null) => new Promise((resolve, reject) => {
   pending.set(++nextId, { resolve, reject });
-  worker.postMessage({ id: nextId, kind, moves: moves.toString(), ms: +ms });
+  worker.postMessage({ id: nextId, kind, moves: moves.toString(), ms: +ms, clock });
 });
+
+const toMove = () => moves.length % 2 ? "b" : "w";
+const over = () => flag !== null || (state !== null && state.result !== "*");
+const running = side => tc !== null && !over() && moves.length >= 2 && toMove() === side;
+const left = side => clock[side] - (running(side) ? performance.now() - since : 0);
+
+// The result, including a loss on time. Running out of time draws if the
+// other side has only its king left.
+function result() {
+  if (!flag) return state ? state.result : "*";
+  const winner = flag === "w" ? "b" : "w";
+  const board = state.fen.split(" ")[0];
+  const material = board.replace(/[^A-Za-z]/g, "").split("")
+    .filter(p => (p === p.toUpperCase()) === (winner === "w") && p.toLowerCase() !== "k");
+  if (material.length === 0) return "1/2-1/2";
+  return winner === "w" ? "1-0" : "0-1";
+}
+
+function timeOut(side) {
+  flag = side;
+  clock[side] = 0;
+  game++;   // ignore an engine reply that is still on its way
+  selected = null;
+  $("promo").hidden = true;
+  draw();
+}
+
+const format = ms => {
+  ms = Math.max(0, ms);
+  if (ms < 10000) return (Math.floor(ms / 100) / 10).toFixed(1);
+  const s = Math.ceil(ms / 1000);
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+};
+
+function drawClocks() {
+  $("clocks").hidden = tc === null;
+  if (tc === null) return;
+  const them = me === "w" ? "b" : "w";
+  for (const [id, side] of [["clock-me", me], ["clock-engine", them]]) {
+    const ms = left(side);
+    $(id).querySelector("b").textContent = format(ms);
+    $(id).classList.toggle("active", !over() && toMove() === side);
+    $(id).classList.toggle("low", ms < 10000);
+  }
+}
+
+setInterval(() => {
+  if (tc !== null && !over() && moves.length >= 2 && left(toMove()) <= 0) timeOut(toMove());
+  drawClocks();
+}, 100);
+
+// Plays a move, charging its time to the side that made it.
+function commit(move) {
+  if (tc !== null) {
+    const side = toMove();
+    if (moves.length >= 2) {
+      if (left(side) <= 0) return timeOut(side);
+      clock[side] = left(side) + tc.inc;
+    }
+    since = performance.now();
+  }
+  moves.push(move);
+  refresh();
+}
 
 async function refresh() {
   const current = ++game;   // replies for an older position are ignored
@@ -94,11 +187,11 @@ async function refresh() {
     if (current !== game) return;
     state = next;
     draw();
-    if (state.result !== "*" || turn() === me) return;
-    const reply = await ask("engine", moves, $("ms").value);
+    if (over() || turn() === me) return;
+    const engineClock = tc === null ? null : [left(turn()), tc.inc];
+    const reply = await ask("engine", moves, $("ms").value, engineClock);
     if (current !== game) return;
-    moves.push(reply.move);
-    refresh();
+    commit(reply.move);
   } catch {
     if (current === game) $("status").textContent = "The engine could not run in this browser.";
   }
@@ -133,8 +226,12 @@ function draw() {
     el.onclick = () => click(name);
     return el;
   }));
-  $("status").textContent = state.text ||
+  const timeText = !flag ? "" : result() === "1/2-1/2"
+    ? "Draw: time ran out, but the other side cannot win"
+    : flag === me ? "Your time ran out, Stormefish wins" : "Stormefish ran out of time, you win";
+  $("status").textContent = timeText || state.text ||
     (turn() === me ? (state.check ? "Check. Your move." : "Your move.") : "Stormefish is thinking…");
+  drawClocks();
   $("moves").replaceChildren(...state.sans.flatMap((san, i) => {
     const cell = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
     return i % 2 ? [cell("span", san)] : [cell("i", i / 2 + 1 + "."), cell("span", san)];
@@ -143,7 +240,7 @@ function draw() {
 }
 
 function click(sq) {
-  if (!state || turn() !== me) return;
+  if (!state || over() || turn() !== me) return;
   $("promo").hidden = true;
   const options = state.legal.filter(m => m.startsWith(selected + sq));
   if (selected && options.length === 1) return play(options[0]);
@@ -161,9 +258,34 @@ function click(sq) {
   draw();
 }
 
-function play(move) { moves.push(move); refresh(); }
-function start(color) { me = color; moves = []; ask("new"); refresh(); }
+function play(move) { commit(move); }
 
+function readTimeControl() {
+  const value = $("tc").value;
+  $("fixed").hidden = value !== "none";
+  if (value === "none") return null;
+  const [base, inc] = value.split("+").map(Number);
+  return { base: base * 1000, inc: inc * 1000 };
+}
+
+function start(color) {
+  me = color;
+  moves = [];
+  state = null;
+  flag = null;
+  tc = readTimeControl();
+  if (tc !== null) clock = { w: tc.base, b: tc.base };
+  since = performance.now();
+  $("tc-note").hidden = true;
+  ask("new");
+  refresh();
+}
+
+$("tc").onchange = () => {
+  // Before the first move, switch at once; otherwise from the next game.
+  if (moves.length === 0 || over()) return start(me);
+  $("tc-note").hidden = false;
+};
 $("white").onclick = () => start("w");
 $("black").onclick = () => start("b");
 $("undo").onclick = () => {
@@ -171,14 +293,16 @@ $("undo").onclick = () => {
   const mine = i => (i % 2 === 0) === (me === "w");
   let n = moves.length - 1;
   while (n >= 0 && !mine(n)) n--;
-  if (n >= 0) { moves.length = n; refresh(); }
+  if (n >= 0 && !flag) { moves.length = n; since = performance.now(); refresh(); }
 };
 $("copy").onclick = async () => {
   if (!state) return;
   const names = me === "w" ? ["Human", "Stormefish"] : ["Stormefish", "Human"];
   const text = state.sans.map((s, i) => (i % 2 ? "" : i / 2 + 1 + ". ") + s).join(" ");
+  const control = tc === null ? "-" : `${tc.base / 1000}+${tc.inc / 1000}`;
   await navigator.clipboard.writeText(
-    `[White "${names[0]}"]\n[Black "${names[1]}"]\n[Result "${state.result}"]\n\n${text} ${state.result}\n`);
+    `[White "${names[0]}"]\n[Black "${names[1]}"]\n[Result "${result()}"]\n` +
+    `[TimeControl "${control}"]\n\n${text} ${result()}\n`);
   $("copy").textContent = "Copied";
   setTimeout(() => $("copy").textContent = "Copy PGN", 1500);
 };
