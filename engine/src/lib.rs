@@ -7,10 +7,13 @@
 //!
 //! - `input(len) -> ptr`: room for `len` bytes; write the game's moves there
 //!   as comma-separated UCI moves.
-//! - `state(len) -> ptr` and `engine(len, ms) -> ptr`: read those moves and
-//!   return a pointer to JSON, whose length `output_len()` gives. `state` gives
-//!   the position, legal moves, result and move list; `engine` the engine's
-//!   move as `{"move":"e2e4"}`.
+//! - `state(len) -> ptr`, `engine(len, ms) -> ptr` and
+//!   `engine_clock(len, time_ms, inc_ms) -> ptr`: read those moves and return a
+//!   pointer to JSON, whose length `output_len()` gives. `state` gives the
+//!   position, legal moves, result and move list. The other two give the
+//!   engine's move as `{"move":"e2e4"}`: `engine` thinks for `ms`, and
+//!   `engine_clock` plans its own time from its clock (time left and
+//!   increment), as it does in timed games on Lichess.
 //! - `new_game()`: forget the previous game's search table.
 //!
 //! A search blocks until it is done, so the page runs this in a Web Worker.
@@ -28,6 +31,10 @@ use stormefish::time::Limits;
 
 /// Search table size in MB: plenty for a few seconds, small enough for phones.
 const HASH_MB: usize = 32;
+
+/// Time set aside per move in timed games, for passing messages between the
+/// page and the worker.
+const OVERHEAD_MS: u64 = 30;
 
 struct Game {
     board: Board,
@@ -125,14 +132,10 @@ pub extern "C" fn state(len: usize) -> *const u8 {
     })
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn engine(len: usize, ms: u32) -> *const u8 {
+/// The engine's move within `limits`: from the book, or from a search.
+fn reply(len: usize, limits: Limits) -> *const u8 {
     answer(len, |engine, game| match game {
         Some(game) if game.result().0 == "*" => {
-            let limits = Limits {
-                movetime: Some(Duration::from_millis(ms.clamp(10, 60_000) as u64)),
-                ..Default::default()
-            };
             let mv = engine.book.pick(&game.board).or_else(|| {
                 engine.searcher.search(&game.board, &game.earlier, &limits).map(|r| r.0)
             });
@@ -142,6 +145,25 @@ pub extern "C" fn engine(len: usize, ms: u32) -> *const u8 {
         Some(_) => r#"{"move":""}"#.to_owned(),
         None => r#"{"error":"illegal move"}"#.to_owned(),
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn engine(len: usize, ms: u32) -> *const u8 {
+    let ms = ms.clamp(10, 60_000) as u64;
+    reply(len, Limits { movetime: Some(Duration::from_millis(ms)), ..Default::default() })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_clock(len: usize, time_ms: u32, inc_ms: u32) -> *const u8 {
+    let clock = (Duration::from_millis(time_ms as u64), Duration::from_millis(inc_ms as u64));
+    reply(
+        len,
+        Limits {
+            clock: Some(clock),
+            overhead: Duration::from_millis(OVERHEAD_MS),
+            ..Default::default()
+        },
+    )
 }
 
 #[unsafe(no_mangle)]

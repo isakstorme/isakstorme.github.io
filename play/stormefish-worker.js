@@ -1,7 +1,8 @@
 // Runs Stormefish (stormefish.wasm, built by engine/build.sh) in a Web Worker,
-// so the page stays responsive while it thinks. Post {id, kind, moves, ms}:
-// kind "state" or "engine" (moves: comma-separated UCI moves, ms: thinking
-// time) or "new" (forget the previous game). The reply is {id, result} with
+// so the page stays responsive while it thinks. Post {id, kind, moves, ms,
+// clock}: kind "state" or "engine" (moves: comma-separated UCI moves; ms: the
+// thinking time, or clock: [ms left, increment in ms] to let the engine plan
+// its own time) or "new" (forget the previous game). The reply is {id, result} with
 // the parsed JSON answer, or {id, error}.
 
 let memory;
@@ -52,7 +53,7 @@ const ready = WebAssembly.instantiateStreaming(fetch(url), imports)
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 
-self.onmessage = async ({ data: { id, kind, moves = "", ms = 1000 } }) => {
+self.onmessage = async ({ data: { id, kind, moves = "", ms = 1000, clock = null } }) => {
   try {
     const wasm = await ready;
     if (kind === "new") {
@@ -64,7 +65,9 @@ self.onmessage = async ({ data: { id, kind, moves = "", ms = 1000 } }) => {
     // Call input() before reading memory.buffer: it may grow the memory.
     const at = wasm.input(bytes.length);
     new Uint8Array(memory.buffer, at, bytes.length).set(bytes);
-    const ptr = kind === "engine" ? wasm.engine(bytes.length, ms) : wasm.state(bytes.length);
+    const ptr = kind !== "engine" ? wasm.state(bytes.length)
+      : clock ? wasm.engine_clock(bytes.length, Math.max(1, Math.round(clock[0])), Math.round(clock[1]))
+      : wasm.engine(bytes.length, ms);
     const json = decoder.decode(new Uint8Array(memory.buffer, ptr, wasm.output_len()));
     self.postMessage({ id, result: JSON.parse(json) });
   } catch (e) {
