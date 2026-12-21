@@ -1,0 +1,63 @@
+# Builds the site and publishes it on GitHub Pages.
+#
+# The chess engine (play/stormefish.wasm) is not in the repository: this
+# workflow compiles it from the Stormefish commit pinned in engine/Cargo.toml.
+# Pull requests are only built, as a check; a push to main is also published.
+name: Build and publish the site
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Only one publish at a time; a newer push waits rather than cancelling.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache the Rust build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/target
+          key: engine-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock', 'engine/Cargo.toml', 'engine/src/**') }}
+          restore-keys: engine-${{ runner.os }}-
+
+      - name: Build the engine
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-wasip1
+          rustup default stable
+          engine/build.sh
+
+      - name: Collect the site
+        run: |
+          mkdir _site
+          cp -r index.html assets play _site/
+          ls -lR _site
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
