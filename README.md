@@ -11,7 +11,8 @@ every push to `main`; pull requests are built as a check.
 | `play/` | Play against [Stormefish](https://github.com/isakstorme/stormefish), my chess engine, running in the browser |
 | `assets/style.css` | Shared styles and the menu |
 | `engine/` | Builds `play/stormefish.wasm` from the Stormefish source |
-| `.github/workflows/pages.yml` | Builds the engine and publishes the site |
+| `build.sh` | Builds the whole site into `_site/`, locally and on GitHub |
+| `.github/workflows/pages.yml` | Runs `build.sh` and publishes the site |
 
 ## The chess engine
 
@@ -26,14 +27,14 @@ publishes the site. To update the engine, change `rev` in `engine/Cargo.toml` to
 a newer Stormefish commit and open a pull request; merging it publishes the new
 engine.
 
-## Trying it locally
-
-Browsers do not run WebAssembly workers from `file://` pages, so serve the
-folder:
+## Building it locally
 
 ```sh
-python3 -m http.server 8000
+./build.sh            # builds the engine and the site into _site/
+./build.sh --serve    # the same, then serves it at http://localhost:8000/
 ```
 
-and open <http://localhost:8000/>. Build the engine first with
-`engine/build.sh` (needs Rust; it adds the `wasm32-wasip1` target if missing).
+This is the same script GitHub runs when it publishes the site. It needs Rust
+(<https://rustup.rs>); the script adds the `wasm32-wasip1` target if it is
+missing. `--serve` needs Python 3. Browsers do not run the engine from
+`file://` pages, which is why the site has to be served.

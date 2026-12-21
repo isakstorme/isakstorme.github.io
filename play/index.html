@@ -10,30 +10,41 @@
   [hidden] { display: none !important; }
   main.play { display: flex; flex-wrap: wrap; gap: 28px; justify-content: center; padding: 28px 16px; }
   #board { width: min(92vw, 82vh, 680px); aspect-ratio: 1; display: grid;
-           grid-template: repeat(8, minmax(0, 1fr)) / repeat(8, minmax(0, 1fr)); align-self: start; container-type: inline-size; user-select: none; }
+           grid-template: repeat(8, minmax(0, 1fr)) / repeat(8, minmax(0, 1fr)); align-self: start; container-type: inline-size; user-select: none;
+           position: relative; touch-action: none; }
   .sq { position: relative; display: grid; place-items: center; border: 0; padding: 0; font-size: 10.5cqw;
         line-height: 1; font-family: "DejaVu Sans", "Noto Sans Symbols2", "Segoe UI Symbol", sans-serif; }
-  .light { background: #dfe3e0; } .dark { background: #6f8f9e; }
-  .last { background: #d3c36b; } .sel { background: #8db36a; } .check { background: #d4705f; }
-  .w { color: #fff; -webkit-text-stroke: .35cqw #1b1f22; paint-order: stroke fill; } .b { color: #1b1f22; }
-  .to::after { content: ""; position: absolute; width: 28%; height: 28%; border-radius: 50%; background: #1b1f2266; }
-  .to.full::after { width: 88%; height: 88%; background: none; box-shadow: inset 0 0 0 .8cqw #1b1f2266; }
-  aside { width: 280px; display: flex; flex-direction: column; gap: 14px; }
+  .mine { cursor: grab; } .lifted { opacity: .3; }
+  .ghost { position: absolute; width: 12.5%; height: 12.5%; display: grid; place-items: center; pointer-events: none;
+           z-index: 2; font-size: 11.5cqw; line-height: 1; cursor: grabbing;
+           font-family: "DejaVu Sans", "Noto Sans Symbols2", "Segoe UI Symbol", sans-serif; }
+  /* Lichess's brown board and its highlights, drawn over the square colour. */
+  .light { background-color: #f0d9b5; } .dark { background-color: #b58863; }
+  .last { background-image: linear-gradient(#9bc70069, #9bc70069); }
+  .sel { background-image: linear-gradient(#14551e80, #14551e80); }
+  .to:hover { background-image: linear-gradient(#14551e4d, #14551e4d); }
+  .check { background-image: radial-gradient(ellipse at center, #ff0000 0%, #e70000 25%, #a9000000 89%, #9e000000 100%); }
+  .w { color: #fff; -webkit-text-stroke: .35cqw #1b1f22; paint-order: stroke fill; } .b { color: #111; }
+  .to::after { content: ""; position: absolute; width: 26%; height: 26%; border-radius: 50%; background: #14551e80;
+               pointer-events: none; }
+  .to.full::after { width: 100%; height: 100%; border-radius: 0;
+                    background: radial-gradient(transparent 0%, transparent 79%, #14551e4d 80%); }
+  aside { width: 310px; display: flex; flex-direction: column; gap: 14px; }
   h1 { font-size: 22px; margin: 0; } #status { min-height: 3em; margin: 0; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; }
-  aside button, select { font: inherit; color: inherit; background: #374047; border: 1px solid #55616a;
-                         border-radius: 5px; padding: 6px 12px; cursor: pointer; }
-  aside button:hover { background: #45515a; }
-  #moves { background: #1a1e21; border-radius: 5px; padding: 10px 12px; height: 300px; overflow-y: auto;
+  aside button, select { font: inherit; color: inherit; background: #302e2c; border: 1px solid #404040;
+                         border-radius: 4px; padding: 6px 12px; cursor: pointer; }
+  aside button:hover { background: #3c3934; color: #e0e0e0; }
+  #moves { background: #262421; border-radius: 5px; padding: 10px 12px; height: 300px; overflow-y: auto;
            display: grid; grid-template-columns: 2.5em 1fr 1fr; align-content: start; }
-  #moves i { color: #93a0a8; font-style: normal; }
+  #moves i { color: #8b8b8b; font-style: normal; }
   .note { color: var(--muted); font-size: 14px; margin: 0; }
   .clocks { display: flex; gap: 8px; }
-  .clock { flex: 1; background: #1a1e21; border: 1px solid #3d464d; border-radius: 5px; padding: 6px 10px; }
-  .clock small { display: block; color: #93a0a8; font-size: 13px; }
+  .clock { flex: 1; background: #262421; border: 1px solid #404040; border-radius: 4px; padding: 6px 10px; }
+  .clock small { display: block; color: #8b8b8b; font-size: 13px; }
   .clock b { font: 600 26px/1.2 ui-monospace, "DejaVu Sans Mono", monospace; }
-  .clock.active { border-color: #8db36a; background: #2a3324; }
-  .clock.low b { color: #e0806e; }
+  .clock.active { border-color: #629924; background: #3a4d26; color: #fff; }
+  .clock.low b { color: #e04040; }
 </style>
 </head>
 <body>
@@ -88,6 +99,7 @@
     <div id="moves"></div>
     <div class="row">
       <button id="undo">Take back</button>
+      <button id="resign">Resign</button>
       <button id="copy">Copy PGN</button>
     </div>
   </aside>
@@ -99,6 +111,7 @@ let moves = [], me = "w", state = null, selected = null, game = 0;
 // Clocks: tc is the game's time control ({ base, inc } in ms) or null for no
 // clock. Each side's clock starts after its first move, as on Lichess.
 let tc = null, clock = { w: 0, b: 0 }, since = 0, flag = null;
+let resigned = false;
 
 // The engine runs in a Web Worker (stormefish-worker.js and stormefish.wasm).
 const worker = new Worker("stormefish-worker.js");
@@ -115,13 +128,14 @@ const ask = (kind, moves = "", ms = 0, clock = null) => new Promise((resolve, re
 });
 
 const toMove = () => moves.length % 2 ? "b" : "w";
-const over = () => flag !== null || (state !== null && state.result !== "*");
+const over = () => flag !== null || resigned || (state !== null && state.result !== "*");
 const running = side => tc !== null && !over() && moves.length >= 2 && toMove() === side;
 const left = side => clock[side] - (running(side) ? performance.now() - since : 0);
 
-// The result, including a loss on time. Running out of time draws if the
-// other side has only its king left.
+// The result, including resigning and losing on time. Running out of time
+// draws if the other side has only its king left.
 function result() {
+  if (resigned) return me === "w" ? "0-1" : "1-0";
   if (!flag) return state ? state.result : "*";
   const winner = flag === "w" ? "b" : "w";
   const board = state.fen.split(" ")[0];
@@ -215,6 +229,9 @@ function draw() {
     if (state.check && piece === (turn() === "w" ? "K" : "k")) el.classList.add("check");
     if (name === selected) el.classList.add("sel");
     if (targets.some(m => m.slice(2, 4) === name)) el.classList.add("to", ...(piece ? ["full"] : []));
+    if (piece && !over() && turn() === me && state.legal.some(m => m.startsWith(name))) {
+      el.classList.add("mine");
+    }
     if (piece) {
       const span = document.createElement("span");
       span.className = white ? "w" : "b";
@@ -223,10 +240,11 @@ function draw() {
     }
     el.dataset.sq = name;
     el.setAttribute("aria-label", name + (piece ? " " + piece : ""));
-    el.onclick = () => click(name);
+    // Mouse and touch go through the pointer handlers below; this is for the keyboard.
+    el.onclick = e => { if (e.detail === 0) click(name); };
     return el;
   }));
-  const timeText = !flag ? "" : result() === "1/2-1/2"
+  const timeText = resigned ? "You resigned, Stormefish wins" : !flag ? "" : result() === "1/2-1/2"
     ? "Draw: time ran out, but the other side cannot win"
     : flag === me ? "Your time ran out, Stormefish wins" : "Stormefish ran out of time, you win";
   $("status").textContent = timeText || state.text ||
@@ -258,6 +276,67 @@ function click(sq) {
   draw();
 }
 
+// Drag and drop: press on a piece to pick it up, release on a square to move
+// there. A press and release on the same square works as a click.
+let drag = null;
+
+const squareAt = (x, y) =>
+  document.elementFromPoint(x, y)?.closest("#board [data-sq]")?.dataset.sq ?? null;
+
+function moveGhost(e) {
+  const box = $("board").getBoundingClientRect(), size = box.width / 8;
+  drag.ghost.style.left = e.clientX - box.left - size / 2 + "px";
+  drag.ghost.style.top = e.clientY - box.top - size / 2 + "px";
+}
+
+$("board").addEventListener("pointerdown", e => {
+  if (e.button !== 0 || !state || over() || turn() !== me) return;
+  const sq = e.target.closest("[data-sq]")?.dataset.sq;
+  if (!sq) return;
+  e.preventDefault();
+  const isTarget = selected && state.legal.some(m => m.startsWith(selected + sq));
+  if (isTarget || !state.legal.some(m => m.startsWith(sq))) return click(sq);
+  const wasSelected = selected === sq;
+  selected = sq;
+  $("promo").hidden = true;
+  draw();
+  const span = $("board").querySelector(`[data-sq="${sq}"] span`);
+  const ghost = document.createElement("div");
+  ghost.className = "ghost";
+  ghost.append(span.cloneNode(true));
+  span.classList.add("lifted");
+  $("board").append(ghost);
+  drag = { from: sq, wasSelected, ghost, x: e.clientX, y: e.clientY, moved: false };
+  moveGhost(e);
+  $("board").setPointerCapture(e.pointerId);
+});
+
+$("board").addEventListener("pointermove", e => {
+  if (!drag) return;
+  if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) drag.moved = true;
+  moveGhost(e);
+});
+
+$("board").addEventListener("pointerup", e => {
+  if (!drag) return;
+  const { from, wasSelected, ghost, moved } = drag;
+  drag = null;
+  ghost.remove();
+  const to = squareAt(e.clientX, e.clientY);
+  if (to && to !== from && state.legal.some(m => m.startsWith(from + to))) return click(to);
+  // Clicking a selected piece again, or dropping it off the board or on an
+  // illegal square, puts it down unselected.
+  if (to !== from || (!moved && wasSelected)) selected = null;
+  draw();
+});
+
+$("board").addEventListener("pointercancel", () => {
+  if (!drag) return;
+  drag.ghost.remove();
+  drag = null;
+  draw();
+});
+
 function play(move) { commit(move); }
 
 function readTimeControl() {
@@ -273,6 +352,8 @@ function start(color) {
   moves = [];
   state = null;
   flag = null;
+  resigned = false;
+  $("resign").textContent = "Resign";
   tc = readTimeControl();
   if (tc !== null) clock = { w: tc.base, b: tc.base };
   since = performance.now();
@@ -293,7 +374,25 @@ $("undo").onclick = () => {
   const mine = i => (i % 2 === 0) === (me === "w");
   let n = moves.length - 1;
   while (n >= 0 && !mine(n)) n--;
-  if (n >= 0 && !flag) { moves.length = n; since = performance.now(); refresh(); }
+  if (n >= 0 && !flag && !resigned) { moves.length = n; since = performance.now(); refresh(); }
+};
+// Resigning asks once more first: the button changes to "Really resign?".
+let resignTimer = 0;
+$("resign").onclick = () => {
+  if (!state || over()) return;
+  if ($("resign").textContent === "Resign") {
+    $("resign").textContent = "Really resign?";
+    clearTimeout(resignTimer);
+    resignTimer = setTimeout(() => $("resign").textContent = "Resign", 3000);
+    return;
+  }
+  clearTimeout(resignTimer);
+  $("resign").textContent = "Resign";
+  resigned = true;
+  game++;   // ignore an engine reply that is still on its way
+  selected = null;
+  $("promo").hidden = true;
+  draw();
 };
 $("copy").onclick = async () => {
   if (!state) return;

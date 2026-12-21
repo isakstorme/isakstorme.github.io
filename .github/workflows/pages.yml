@@ -32,17 +32,13 @@ jobs:
           key: engine-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock', 'engine/Cargo.toml', 'engine/src/**') }}
           restore-keys: engine-${{ runner.os }}-
 
-      - name: Build the engine
+      - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --target wasm32-wasip1
           rustup default stable
-          engine/build.sh
 
-      - name: Collect the site
-        run: |
-          mkdir _site
-          cp -r index.html assets play _site/
-          ls -lR _site
+      - name: Build the site
+        run: ./build.sh
 
       - uses: actions/upload-pages-artifact@v5
         with:
