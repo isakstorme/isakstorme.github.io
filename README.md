@@ -8,19 +8,24 @@ Plain HTML, CSS and JavaScript: no build step.
 | `index.html` | Home page and project list |
 | `play/` | Play against [Stormefish](https://github.com/isakstorme/stormefish), my chess engine, running in the browser |
 | `assets/style.css` | Shared styles and the menu |
+| `engine/` | Builds `play/stormefish.wasm` from the Stormefish source |
 
-## Updating the chess engine
+## The chess engine
 
-`play/stormefish.wasm` and `play/stormefish-worker.js` are built from the
-Stormefish repository. With both repositories in the same folder:
+`engine/` is a small Rust crate that wraps Stormefish for the play page. It
+uses Stormefish unchanged, as a dependency pinned to a commit of its `main`
+branch, and compiles it for WebAssembly (WASI). `play/stormefish-worker.js`
+runs it in a Web Worker with one thread, so the page stays responsive while it
+thinks, and supplies the clock and random numbers the engine needs.
+
+To update the engine, change `rev` in `engine/Cargo.toml` to a newer Stormefish
+commit, then:
 
 ```sh
-cd ../stormefish
-scripts/build_wasm.sh ../isakstorme.github.io/play
+engine/build.sh    # needs Rust; adds the wasm32-wasip1 target if missing
 ```
 
-Then commit the two files here. The engine runs in a Web Worker with one thread,
-so the page stays responsive while it thinks.
+and commit `play/stormefish.wasm`.
 
 ## Trying it locally
 
