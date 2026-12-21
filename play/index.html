@@ -38,6 +38,7 @@
   aside button, select { font: inherit; color: inherit; background: #302e2c; border: 1px solid #404040;
                          border-radius: 4px; padding: 6px 12px; cursor: pointer; }
   aside button:hover { background: #3c3934; color: #e0e0e0; }
+  aside button.claim { background: #629924; border-color: #629924; color: #fff; }
   aside button:disabled { opacity: .4; cursor: default; background: #302e2c; color: inherit; }
   #moves { background: #262421; border-radius: 5px; padding: 10px 12px; height: 300px; overflow-y: auto;
            display: grid; grid-template-columns: 2.5em 1fr 1fr; align-content: start; }
@@ -67,6 +68,11 @@
     <p class="note">The engine runs in your browser, compiled to WebAssembly from
       <a href="https://github.com/isakstorme/stormefish">its Rust source</a>.</p>
     <p id="status" aria-live="polite"></p>
+    <div class="row">
+      <button id="draw">Offer draw</button>
+      <button id="resign">Resign</button>
+    </div>
+    <p class="note" id="draw-note" hidden></p>
     <div class="row">
       <button id="white">New as White</button>
       <button id="black">New as Black</button>
@@ -103,7 +109,6 @@
     <div id="moves"></div>
     <div class="row">
       <button id="undo">Take back</button>
-      <button id="resign">Resign</button>
       <button id="copy">Copy PGN</button>
     </div>
   </aside>
@@ -116,6 +121,9 @@ let moves = [], me = "w", state = null, selected = null, game = 0;
 // clock. Each side's clock starts after its first move, as on Lichess.
 let tc = null, clock = { w: 0, b: 0 }, since = 0, flag = null;
 let resigned = false;
+// A draw you claimed: "repetition" or "fifty" (the referee in the engine
+// module says when a claim is allowed, as state.claim).
+let claimed = null, offered = false;
 // A move entered while Stormefish thinks ({ from, to }), played as soon as it
 // replies if it is legal then, as on Lichess.
 let premove = null;
@@ -135,7 +143,7 @@ const ask = (kind, moves = "", ms = 0, clock = null) => new Promise((resolve, re
 });
 
 const toMove = () => moves.length % 2 ? "b" : "w";
-const over = () => flag !== null || resigned || (state !== null && state.result !== "*");
+const over = () => flag !== null || resigned || claimed !== null || (state !== null && state.result !== "*");
 const running = side => tc !== null && !over() && moves.length >= 2 && toMove() === side;
 const left = side => clock[side] - (running(side) ? performance.now() - since : 0);
 
@@ -143,6 +151,7 @@ const left = side => clock[side] - (running(side) ? performance.now() - since : 
 // draws if the other side has only its king left.
 function result() {
   if (resigned) return me === "w" ? "0-1" : "1-0";
+  if (claimed) return "1/2-1/2";
   if (!flag) return state ? state.result : "*";
   const winner = flag === "w" ? "b" : "w";
   const board = state.fen.split(" ")[0];
@@ -202,6 +211,7 @@ function commit(move) {
 
 async function refresh() {
   const current = ++game;   // replies for an older position are ignored
+  offered = false;
   $("promo").hidden = true;
   try {
     const next = await ask("state", moves);
@@ -304,7 +314,9 @@ function draw() {
     el.onclick = e => { if (e.detail === 0) click(name); };
     return el;
   }));
-  const timeText = resigned ? "You resigned, Stormefish wins" : !flag ? "" : result() === "1/2-1/2"
+  const claimText = { repetition: "Draw claimed: the same position occurred three times",
+                      fifty: "Draw claimed: 50 moves without a capture or pawn move" }[claimed];
+  const timeText = resigned ? "You resigned, Stormefish wins" : claimed ? claimText : !flag ? "" : result() === "1/2-1/2"
     ? "Draw: time ran out, but the other side cannot win"
     : flag === me ? "Your time ran out, Stormefish wins" : "Stormefish ran out of time, you win";
   $("status").textContent = timeText || state.text ||
@@ -312,6 +324,17 @@ function draw() {
   drawClocks();
   $("resign").disabled = over();
   if (over()) $("resign").textContent = "Resign";
+  const canClaim = !over() && state.claim !== "";
+  $("draw").disabled = over();
+  $("draw").textContent = canClaim ? "Claim draw" : "Offer draw";
+  $("draw").classList.toggle("claim", canClaim);
+  $("draw-note").textContent = canClaim
+    ? (state.claim === "repetition"
+       ? "This position has occurred three times, so you may claim a draw."
+       : "50 moves by each side without a capture or pawn move, so you may claim a draw.")
+    : "Stormefish does not accept draw offers. You can claim a draw when the same position " +
+      "occurs three times, or after 50 moves by each side without a capture or pawn move.";
+  $("draw-note").hidden = !canClaim && !(offered && !over());
   $("moves").replaceChildren(...state.sans.flatMap((san, i) => {
     const cell = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
     return i % 2 ? [cell("span", san)] : [cell("i", i / 2 + 1 + "."), cell("span", san)];
@@ -425,6 +448,7 @@ function start(color) {
   state = null;
   flag = null;
   resigned = false;
+  claimed = null;
   premove = null;
   selected = null;
   $("resign").textContent = "Resign";
@@ -448,7 +472,7 @@ $("undo").onclick = () => {
   const mine = i => (i % 2 === 0) === (me === "w");
   let n = moves.length - 1;
   while (n >= 0 && !mine(n)) n--;
-  if (n >= 0 && !flag && !resigned) {
+  if (n >= 0 && !flag && !resigned && !claimed) {
     moves.length = n;
     premove = null;
     since = performance.now();
@@ -456,6 +480,19 @@ $("undo").onclick = () => {
   }
 };
 // Resigning asks once more first: the button changes to "Really resign?".
+$("draw").onclick = () => {
+  if (!state || over()) return;
+  if (state.claim) {
+    claimed = state.claim;
+    game++;   // ignore an engine reply that is still on its way
+    selected = null;
+    premove = null;
+    $("promo").hidden = true;
+  } else {
+    offered = true;   // declined: Stormefish plays on
+  }
+  draw();
+};
 let resignTimer = 0;
 $("resign").onclick = () => {
   if (!state || over()) return;
