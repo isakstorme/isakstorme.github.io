@@ -38,7 +38,8 @@
   aside button, select { font: inherit; color: inherit; background: #302e2c; border: 1px solid #404040;
                          border-radius: 4px; padding: 6px 12px; cursor: pointer; }
   aside button:hover { background: #3c3934; color: #e0e0e0; }
-  aside button.claim { background: #629924; border-color: #629924; color: #fff; }
+  .actions { flex-wrap: nowrap; } .actions button { flex: 1; padding: 6px 8px; white-space: nowrap; }
+  #claim:enabled { background: #629924; border-color: #629924; color: #fff; }
   aside button:disabled { opacity: .4; cursor: default; background: #302e2c; color: inherit; }
   #moves { background: #262421; border-radius: 5px; padding: 10px 12px; height: 300px; overflow-y: auto;
            display: grid; grid-template-columns: 2.5em 1fr 1fr; align-content: start; }
@@ -68,11 +69,14 @@
     <p class="note">The engine runs in your browser, compiled to WebAssembly from
       <a href="https://github.com/isakstorme/stormefish">its Rust source</a>.</p>
     <p id="status" aria-live="polite"></p>
-    <div class="row">
+    <div class="row actions">
       <button id="draw">Offer draw</button>
+      <button id="claim" disabled>Claim draw</button>
       <button id="resign">Resign</button>
     </div>
-    <p class="note" id="draw-note" hidden></p>
+    <p class="note" id="draw-note" hidden>Stormefish does not accept draw offers. You can
+      claim a draw when the same position occurs three times, or after 50 moves by each
+      side without a capture or pawn move.</p>
     <div class="row">
       <button id="white">New as White</button>
       <button id="black">New as Black</button>
@@ -324,17 +328,9 @@ function draw() {
   drawClocks();
   $("resign").disabled = over();
   if (over()) $("resign").textContent = "Resign";
-  const canClaim = !over() && state.claim !== "";
   $("draw").disabled = over();
-  $("draw").textContent = canClaim ? "Claim draw" : "Offer draw";
-  $("draw").classList.toggle("claim", canClaim);
-  $("draw-note").textContent = canClaim
-    ? (state.claim === "repetition"
-       ? "This position has occurred three times, so you may claim a draw."
-       : "50 moves by each side without a capture or pawn move, so you may claim a draw.")
-    : "Stormefish does not accept draw offers. You can claim a draw when the same position " +
-      "occurs three times, or after 50 moves by each side without a capture or pawn move.";
-  $("draw-note").hidden = !canClaim && !(offered && !over());
+  $("claim").disabled = over() || state.claim === "";
+  $("draw-note").hidden = !offered || over();
   $("moves").replaceChildren(...state.sans.flatMap((san, i) => {
     const cell = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
     return i % 2 ? [cell("span", san)] : [cell("i", i / 2 + 1 + "."), cell("span", san)];
@@ -482,15 +478,16 @@ $("undo").onclick = () => {
 // Resigning asks once more first: the button changes to "Really resign?".
 $("draw").onclick = () => {
   if (!state || over()) return;
-  if (state.claim) {
-    claimed = state.claim;
-    game++;   // ignore an engine reply that is still on its way
-    selected = null;
-    premove = null;
-    $("promo").hidden = true;
-  } else {
-    offered = true;   // declined: Stormefish plays on
-  }
+  offered = true;   // declined: Stormefish plays on
+  draw();
+};
+$("claim").onclick = () => {
+  if (!state || over() || !state.claim) return;
+  claimed = state.claim;
+  game++;   // ignore an engine reply that is still on its way
+  selected = null;
+  premove = null;
+  $("promo").hidden = true;
   draw();
 };
 let resignTimer = 0;
