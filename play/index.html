@@ -23,6 +23,9 @@
   .last { background-image: linear-gradient(#9bc70069, #9bc70069); }
   .sel { background-image: linear-gradient(#14551e80, #14551e80); }
   .to:hover { background-image: linear-gradient(#14551e4d, #14551e4d); }
+  .pre { background-image: linear-gradient(#141e5580, #141e5580); }
+  .premoving .to::after { background: #141e5580; }
+  .premoving .to.full::after { background: radial-gradient(transparent 0%, transparent 79%, #141e5580 80%); }
   .check { background-image: radial-gradient(ellipse at center, #ff0000 0%, #e70000 25%, #a9000000 89%, #9e000000 100%); }
   .w { color: #fff; -webkit-text-stroke: .35cqw #1b1f22; paint-order: stroke fill; } .b { color: #111; }
   .to::after { content: ""; position: absolute; width: 26%; height: 26%; border-radius: 50%; background: #14551e80;
@@ -35,6 +38,7 @@
   aside button, select { font: inherit; color: inherit; background: #302e2c; border: 1px solid #404040;
                          border-radius: 4px; padding: 6px 12px; cursor: pointer; }
   aside button:hover { background: #3c3934; color: #e0e0e0; }
+  aside button:disabled { opacity: .4; cursor: default; background: #302e2c; color: inherit; }
   #moves { background: #262421; border-radius: 5px; padding: 10px 12px; height: 300px; overflow-y: auto;
            display: grid; grid-template-columns: 2.5em 1fr 1fr; align-content: start; }
   #moves i { color: #8b8b8b; font-style: normal; }
@@ -112,6 +116,9 @@ let moves = [], me = "w", state = null, selected = null, game = 0;
 // clock. Each side's clock starts after its first move, as on Lichess.
 let tc = null, clock = { w: 0, b: 0 }, since = 0, flag = null;
 let resigned = false;
+// A move entered while Stormefish thinks ({ from, to }), played as soon as it
+// replies if it is legal then, as on Lichess.
+let premove = null;
 
 // The engine runs in a Web Worker (stormefish-worker.js and stormefish.wasm).
 const worker = new Worker("stormefish-worker.js");
@@ -150,6 +157,7 @@ function timeOut(side) {
   clock[side] = 0;
   game++;   // ignore an engine reply that is still on its way
   selected = null;
+  premove = null;
   $("promo").hidden = true;
   draw();
 }
@@ -194,12 +202,20 @@ function commit(move) {
 
 async function refresh() {
   const current = ++game;   // replies for an older position are ignored
-  selected = null;
   $("promo").hidden = true;
   try {
     const next = await ask("state", moves);
     if (current !== game) return;
     state = next;
+    if (selected && !movable(selected)) selected = null;
+    if (!over() && turn() === me && premove) {
+      const { from, to } = premove;
+      premove = null;
+      // A premove that promotes becomes a queen.
+      const mv = state.legal.find(m => m.startsWith(from + to) && (m.length === 4 || m[4] === "q"));
+      if (mv) { selected = null; return commit(mv); }
+    }
+    if (over()) premove = null;
     draw();
     if (over() || turn() === me) return;
     const engineClock = tc === null ? null : [left(turn()), tc.inc];
@@ -213,25 +229,69 @@ async function refresh() {
 
 const turn = () => state.fen.split(" ")[1];
 
-function draw() {
-  const pieces = {};
+function pieces() {
+  const map = {};
   state.fen.split(" ")[0].split("/").forEach((row, r) => {
     let f = 0;
-    for (const c of row) /\d/.test(c) ? f += +c : pieces["abcdefgh"[f++] + (8 - r)] = c;
+    for (const c of row) /\d/.test(c) ? f += +c : map["abcdefgh"[f++] + (8 - r)] = c;
   });
-  const last = moves.at(-1) || "", targets = state.legal.filter(m => m.slice(0, 2) === selected);
+  return map;
+}
+
+const isMine = piece => piece !== undefined && (piece === piece.toUpperCase()) === (me === "w");
+
+// Squares a piece could move to if the board were empty, for premoves: the
+// position will have changed by the time the move is played.
+function premoveTargets(from) {
+  const piece = pieces()[from];
+  if (!isMine(piece)) return [];
+  const f = from.charCodeAt(0) - 97, r = +from[1] - 1, out = [];
+  const add = (df, dr) => {
+    const F = f + df, R = r + dr;
+    if (F >= 0 && F < 8 && R >= 0 && R < 8) out.push("abcdefgh"[F] + (R + 1));
+  };
+  const diagonal = [[1, 1], [1, -1], [-1, 1], [-1, -1]], straight = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const slide = dirs => dirs.forEach(([a, b]) => { for (let k = 1; k < 8; k++) add(a * k, b * k); });
+  const up = me === "w" ? 1 : -1;
+  switch (piece.toLowerCase()) {
+    case "n": [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]].forEach(([a, b]) => add(a, b)); break;
+    case "b": slide(diagonal); break;
+    case "r": slide(straight); break;
+    case "q": slide(diagonal.concat(straight)); break;
+    case "k":
+      diagonal.concat(straight).forEach(([a, b]) => add(a, b));
+      if (from === (me === "w" ? "e1" : "e8")) { add(2, 0); add(-2, 0); }
+      break;
+    case "p":
+      add(0, up); add(1, up); add(-1, up);
+      if (r === (me === "w" ? 1 : 6)) add(0, 2 * up);
+      break;
+  }
+  return out;
+}
+
+// Where the piece on `from` can go: legal moves on your turn, premoves otherwise.
+function destinations(from) {
+  if (!from || !state || over()) return [];
+  if (turn() !== me) return premoveTargets(from);
+  return state.legal.filter(m => m.startsWith(from)).map(m => m.slice(2, 4));
+}
+const movable = sq => destinations(sq).length > 0;
+
+function draw() {
+  const board = pieces(), last = moves.at(-1) || "", targets = destinations(selected);
+  $("board").classList.toggle("premoving", !over() && turn() !== me);
   $("board").replaceChildren(...Array.from({ length: 64 }, (_, i) => {
     const [f, r] = me === "w" ? [i % 8, 8 - (i >> 3)] : [7 - i % 8, 1 + (i >> 3)];
-    const name = "abcdefgh"[f] + r, piece = pieces[name], el = document.createElement("button");
+    const name = "abcdefgh"[f] + r, piece = board[name], el = document.createElement("button");
     const white = piece && piece === piece.toUpperCase();
     el.className = "sq " + ((f + r) % 2 ? "dark" : "light");
     if (last.slice(0, 2) === name || last.slice(2, 4) === name) el.classList.add("last");
     if (state.check && piece === (turn() === "w" ? "K" : "k")) el.classList.add("check");
+    if (premove && (premove.from === name || premove.to === name)) el.classList.add("pre");
     if (name === selected) el.classList.add("sel");
-    if (targets.some(m => m.slice(2, 4) === name)) el.classList.add("to", ...(piece ? ["full"] : []));
-    if (piece && !over() && turn() === me && state.legal.some(m => m.startsWith(name))) {
-      el.classList.add("mine");
-    }
+    if (targets.includes(name)) el.classList.add("to", ...(piece ? ["full"] : []));
+    if (piece && movable(name)) el.classList.add("mine");
     if (piece) {
       const span = document.createElement("span");
       span.className = white ? "w" : "b";
@@ -250,6 +310,8 @@ function draw() {
   $("status").textContent = timeText || state.text ||
     (turn() === me ? (state.check ? "Check. Your move." : "Your move.") : "Stormefish is thinking…");
   drawClocks();
+  $("resign").disabled = over();
+  if (over()) $("resign").textContent = "Resign";
   $("moves").replaceChildren(...state.sans.flatMap((san, i) => {
     const cell = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
     return i % 2 ? [cell("span", san)] : [cell("i", i / 2 + 1 + "."), cell("span", san)];
@@ -258,22 +320,31 @@ function draw() {
 }
 
 function click(sq) {
-  if (!state || over() || turn() !== me) return;
+  if (!state || over()) return;
   $("promo").hidden = true;
-  const options = state.legal.filter(m => m.startsWith(selected + sq));
-  if (selected && options.length === 1) return play(options[0]);
-  if (selected && options.length > 1) {
-    $("promo").replaceChildren("Promote to", ...["q", "r", "b", "n"].map(p => {
-      const b = document.createElement("button");
-      b.textContent = { q: "Queen", r: "Rook", b: "Bishop", n: "Knight" }[p];
-      b.onclick = () => play(selected + sq + p);
-      return b;
-    }));
-    $("promo").hidden = false;
-    return;
-  }
-  selected = sq !== selected && state.legal.some(m => m.startsWith(sq)) ? sq : null;
+  if (selected && destinations(selected).includes(sq)) return moveTo(selected, sq);
+  if (turn() !== me) premove = null;   // clicking elsewhere cancels a premove
+  selected = sq !== selected && movable(sq) ? sq : null;
   draw();
+}
+
+// Moves from one square to another: plays it on your turn, or sets it as the
+// premove while Stormefish thinks.
+function moveTo(from, to) {
+  if (turn() !== me) {
+    premove = { from, to };
+    selected = null;
+    return draw();
+  }
+  const options = state.legal.filter(m => m.startsWith(from + to));
+  if (options.length === 1) return play(options[0]);
+  $("promo").replaceChildren("Promote to", ...["q", "r", "b", "n"].map(p => {
+    const b = document.createElement("button");
+    b.textContent = { q: "Queen", r: "Rook", b: "Bishop", n: "Knight" }[p];
+    b.onclick = () => play(from + to + p);
+    return b;
+  }));
+  $("promo").hidden = false;
 }
 
 // Drag and drop: press on a piece to pick it up, release on a square to move
@@ -290,12 +361,13 @@ function moveGhost(e) {
 }
 
 $("board").addEventListener("pointerdown", e => {
-  if (e.button !== 0 || !state || over() || turn() !== me) return;
+  if (e.button !== 0 || !state || over()) return;
   const sq = e.target.closest("[data-sq]")?.dataset.sq;
   if (!sq) return;
   e.preventDefault();
-  const isTarget = selected && state.legal.some(m => m.startsWith(selected + sq));
-  if (isTarget || !state.legal.some(m => m.startsWith(sq))) return click(sq);
+  const isTarget = selected && destinations(selected).includes(sq);
+  if (isTarget || !movable(sq)) return click(sq);
+  if (turn() !== me) premove = null;   // picking up a piece replaces the premove
   const wasSelected = selected === sq;
   selected = sq;
   $("promo").hidden = true;
@@ -323,7 +395,7 @@ $("board").addEventListener("pointerup", e => {
   drag = null;
   ghost.remove();
   const to = squareAt(e.clientX, e.clientY);
-  if (to && to !== from && state.legal.some(m => m.startsWith(from + to))) return click(to);
+  if (to && to !== from && destinations(from).includes(to)) return moveTo(from, to);
   // Clicking a selected piece again, or dropping it off the board or on an
   // illegal square, puts it down unselected.
   if (to !== from || (!moved && wasSelected)) selected = null;
@@ -353,6 +425,8 @@ function start(color) {
   state = null;
   flag = null;
   resigned = false;
+  premove = null;
+  selected = null;
   $("resign").textContent = "Resign";
   tc = readTimeControl();
   if (tc !== null) clock = { w: tc.base, b: tc.base };
@@ -374,7 +448,12 @@ $("undo").onclick = () => {
   const mine = i => (i % 2 === 0) === (me === "w");
   let n = moves.length - 1;
   while (n >= 0 && !mine(n)) n--;
-  if (n >= 0 && !flag && !resigned) { moves.length = n; since = performance.now(); refresh(); }
+  if (n >= 0 && !flag && !resigned) {
+    moves.length = n;
+    premove = null;
+    since = performance.now();
+    refresh();
+  }
 };
 // Resigning asks once more first: the button changes to "Really resign?".
 let resignTimer = 0;
@@ -391,6 +470,7 @@ $("resign").onclick = () => {
   resigned = true;
   game++;   // ignore an engine reply that is still on its way
   selected = null;
+  premove = null;
   $("promo").hidden = true;
   draw();
 };
