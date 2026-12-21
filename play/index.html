@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play against Stormefish · isakstorme</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="icon" href="data:,">
+<style>
+  [hidden] { display: none !important; }
+  main.play { display: flex; flex-wrap: wrap; gap: 28px; justify-content: center; padding: 28px 16px; }
+  #board { width: min(92vw, 82vh, 680px); aspect-ratio: 1; display: grid;
+           grid-template: repeat(8, minmax(0, 1fr)) / repeat(8, minmax(0, 1fr)); align-self: start; container-type: inline-size; user-select: none; }
+  .sq { position: relative; display: grid; place-items: center; border: 0; padding: 0; font-size: 10.5cqw;
+        line-height: 1; font-family: "DejaVu Sans", "Noto Sans Symbols2", "Segoe UI Symbol", sans-serif; }
+  .light { background: #dfe3e0; } .dark { background: #6f8f9e; }
+  .last { background: #d3c36b; } .sel { background: #8db36a; } .check { background: #d4705f; }
+  .w { color: #fff; -webkit-text-stroke: .35cqw #1b1f22; paint-order: stroke fill; } .b { color: #1b1f22; }
+  .to::after { content: ""; position: absolute; width: 28%; height: 28%; border-radius: 50%; background: #1b1f2266; }
+  .to.full::after { width: 88%; height: 88%; background: none; box-shadow: inset 0 0 0 .8cqw #1b1f2266; }
+  aside { width: 280px; display: flex; flex-direction: column; gap: 14px; }
+  h1 { font-size: 22px; margin: 0; } #status { min-height: 3em; margin: 0; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  aside button, select { font: inherit; color: inherit; background: #374047; border: 1px solid #55616a;
+                         border-radius: 5px; padding: 6px 12px; cursor: pointer; }
+  aside button:hover { background: #45515a; }
+  #moves { background: #1a1e21; border-radius: 5px; padding: 10px 12px; height: 300px; overflow-y: auto;
+           display: grid; grid-template-columns: 2.5em 1fr 1fr; align-content: start; }
+  #moves i { color: #93a0a8; font-style: normal; }
+  .note { color: var(--muted); font-size: 14px; margin: 0; }
+</style>
+</head>
+<body>
+<header>
+  <nav>
+    <a class="name" href="../">isakstorme</a>
+    <a href="../">Home</a>
+    <a href="../#projects">Projects</a>
+    <a href="./" aria-current="page">Play against Stormefish</a>
+  </nav>
+</header>
+<main class="play">
+  <div id="board"></div>
+  <aside>
+    <h1>You vs Stormefish</h1>
+    <p class="note">The engine runs in your browser, compiled to WebAssembly from
+      <a href="https://github.com/isakstorme/stormefish">its Rust source</a>.</p>
+    <p id="status" aria-live="polite"></p>
+    <div class="row">
+      <button id="white">New as White</button>
+      <button id="black">New as Black</button>
+    </div>
+    <label>Engine thinks for
+      <select id="ms">
+        <option value="100">0.1 s</option>
+        <option value="1000" selected>1 s</option>
+        <option value="3000">3 s</option>
+        <option value="10000">10 s</option>
+      </select>
+    </label>
+    <div class="row" id="promo" hidden>Promote to</div>
+    <div id="moves"></div>
+    <div class="row">
+      <button id="undo">Take back</button>
+      <button id="copy">Copy PGN</button>
+    </div>
+  </aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
+let moves = [], me = "w", state = null, selected = null, game = 0;
+
+// The engine runs in a Web Worker (stormefish-worker.js and stormefish.wasm).
+const worker = new Worker("stormefish-worker.js");
+const pending = new Map();
+let nextId = 0;
+worker.onmessage = ({ data }) => {
+  const { resolve, reject } = pending.get(data.id);
+  pending.delete(data.id);
+  data.error ? reject(new Error(data.error)) : resolve(data.result);
+};
+const ask = (kind, moves = "", ms = 0) => new Promise((resolve, reject) => {
+  pending.set(++nextId, { resolve, reject });
+  worker.postMessage({ id: nextId, kind, moves: moves.toString(), ms: +ms });
+});
+
+async function refresh() {
+  const current = ++game;   // replies for an older position are ignored
+  selected = null;
+  $("promo").hidden = true;
+  try {
+    const next = await ask("state", moves);
+    if (current !== game) return;
+    state = next;
+    draw();
+    if (state.result !== "*" || turn() === me) return;
+    const reply = await ask("engine", moves, $("ms").value);
+    if (current !== game) return;
+    moves.push(reply.move);
+    refresh();
+  } catch {
+    if (current === game) $("status").textContent = "The engine could not run in this browser.";
+  }
+}
+
+const turn = () => state.fen.split(" ")[1];
+
+function draw() {
+  const pieces = {};
+  state.fen.split(" ")[0].split("/").forEach((row, r) => {
+    let f = 0;
+    for (const c of row) /\d/.test(c) ? f += +c : pieces["abcdefgh"[f++] + (8 - r)] = c;
+  });
+  const last = moves.at(-1) || "", targets = state.legal.filter(m => m.slice(0, 2) === selected);
+  $("board").replaceChildren(...Array.from({ length: 64 }, (_, i) => {
+    const [f, r] = me === "w" ? [i % 8, 8 - (i >> 3)] : [7 - i % 8, 1 + (i >> 3)];
+    const name = "abcdefgh"[f] + r, piece = pieces[name], el = document.createElement("button");
+    const white = piece && piece === piece.toUpperCase();
+    el.className = "sq " + ((f + r) % 2 ? "dark" : "light");
+    if (last.slice(0, 2) === name || last.slice(2, 4) === name) el.classList.add("last");
+    if (state.check && piece === (turn() === "w" ? "K" : "k")) el.classList.add("check");
+    if (name === selected) el.classList.add("sel");
+    if (targets.some(m => m.slice(2, 4) === name)) el.classList.add("to", ...(piece ? ["full"] : []));
+    if (piece) {
+      const span = document.createElement("span");
+      span.className = white ? "w" : "b";
+      span.textContent = GLYPH[piece.toLowerCase()] + "\uFE0E";
+      el.append(span);
+    }
+    el.dataset.sq = name;
+    el.setAttribute("aria-label", name + (piece ? " " + piece : ""));
+    el.onclick = () => click(name);
+    return el;
+  }));
+  $("status").textContent = state.text ||
+    (turn() === me ? (state.check ? "Check. Your move." : "Your move.") : "Stormefish is thinking…");
+  $("moves").replaceChildren(...state.sans.flatMap((san, i) => {
+    const cell = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
+    return i % 2 ? [cell("span", san)] : [cell("i", i / 2 + 1 + "."), cell("span", san)];
+  }));
+  $("moves").scrollTop = 1e6;
+}
+
+function click(sq) {
+  if (!state || turn() !== me) return;
+  $("promo").hidden = true;
+  const options = state.legal.filter(m => m.startsWith(selected + sq));
+  if (selected && options.length === 1) return play(options[0]);
+  if (selected && options.length > 1) {
+    $("promo").replaceChildren("Promote to", ...["q", "r", "b", "n"].map(p => {
+      const b = document.createElement("button");
+      b.textContent = { q: "Queen", r: "Rook", b: "Bishop", n: "Knight" }[p];
+      b.onclick = () => play(selected + sq + p);
+      return b;
+    }));
+    $("promo").hidden = false;
+    return;
+  }
+  selected = sq !== selected && state.legal.some(m => m.startsWith(sq)) ? sq : null;
+  draw();
+}
+
+function play(move) { moves.push(move); refresh(); }
+function start(color) { me = color; moves = []; ask("new"); refresh(); }
+
+$("white").onclick = () => start("w");
+$("black").onclick = () => start("b");
+$("undo").onclick = () => {
+  // Go back to the player's previous turn.
+  const mine = i => (i % 2 === 0) === (me === "w");
+  let n = moves.length - 1;
+  while (n >= 0 && !mine(n)) n--;
+  if (n >= 0) { moves.length = n; refresh(); }
+};
+$("copy").onclick = async () => {
+  if (!state) return;
+  const names = me === "w" ? ["Human", "Stormefish"] : ["Stormefish", "Human"];
+  const text = state.sans.map((s, i) => (i % 2 ? "" : i / 2 + 1 + ". ") + s).join(" ");
+  await navigator.clipboard.writeText(
+    `[White "${names[0]}"]\n[Black "${names[1]}"]\n[Result "${state.result}"]\n\n${text} ${state.result}\n`);
+  $("copy").textContent = "Copied";
+  setTimeout(() => $("copy").textContent = "Copy PGN", 1500);
+};
+start("w");
+</script>
+</body>
+</html>
