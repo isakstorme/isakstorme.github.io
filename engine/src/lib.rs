@@ -23,9 +23,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cozy_chess::util::{display_san_move, display_uci_move, parse_uci_move};
-use cozy_chess::{Board, Color, GameStatus};
+use cozy_chess::{BitBoard, Board, Color, Piece, Rank, Square};
 use stormefish::book::Book;
-use stormefish::eval::insufficient_material;
 use stormefish::search::{Searcher, all_moves};
 use stormefish::time::Limits;
 
@@ -36,41 +35,120 @@ const HASH_MB: usize = 32;
 /// page and the worker.
 const OVERHEAD_MS: u64 = 30;
 
+// The game's referee follows FIDE's Laws of Chess. The engine's own idea of
+// draws (in Stormefish's search) is looser on purpose; here it must be exact.
+
 struct Game {
     board: Board,
-    /// Hashes of all positions before the current one, for repetitions.
+    /// `hash_without_ep` of every earlier position, as Stormefish's search
+    /// expects them.
     earlier: Vec<u64>,
+    /// `repetition_key` of every earlier position, for the repetition rules.
+    keys: Vec<u64>,
+    /// Half-moves since the last capture or pawn move. cozy-chess's own
+    /// counter stops at 100, which is too low for the 75-move rule.
+    quiet: u32,
     sans: Vec<String>,
 }
 
-fn replay(moves: &str) -> Option<Game> {
-    let mut game = Game { board: Board::default(), earlier: Vec::new(), sans: Vec::new() };
+/// Squares of the same colour as a1.
+const DARK_SQUARES: BitBoard = BitBoard(0xAA55_AA55_AA55_AA55);
+
+/// Identifies a position for the repetition rules: pieces, side to move and
+/// castling rights, and the en passant file only if an en passant capture is
+/// legal (FIDE 9.2.3). cozy-chess records the file after every double pawn
+/// push, so `hash()` alone would tell apart positions that are the same.
+fn repetition_key(board: &Board) -> u64 {
+    let Some(file) = board.en_passant() else {
+        return board.hash_without_ep();
+    };
+    // The only pawn move that can reach this square is the en passant capture.
+    let target = Square::new(file, Rank::Sixth.relative_to(board.side_to_move()));
+    let pawns = board.colored_pieces(board.side_to_move(), Piece::Pawn);
+    let mut capture = false;
+    board.generate_moves_for(pawns, |moves| {
+        capture |= moves.to.has(target);
+        capture
+    });
+    if capture { board.hash() } else { board.hash_without_ep() }
+}
+
+/// A position where neither side can ever checkmate, so the game is drawn
+/// (FIDE 5.2.2): kings alone, king and knight against king, or kings and any
+/// bishops that all stand on squares of one colour.
+fn dead_position(board: &Board) -> bool {
+    let others = board.occupied() ^ board.pieces(Piece::King);
+    let bishops = board.pieces(Piece::Bishop);
+    if others.is_empty() || (others.len() == 1 && others == board.pieces(Piece::Knight)) {
+        return true;
+    }
+    others == bishops && ((bishops & DARK_SQUARES).is_empty() || (bishops & !DARK_SQUARES).is_empty())
+}
+
+fn replay_from(start: Board, moves: &str) -> Option<Game> {
+    let quiet = start.halfmove_clock() as u32;
+    let mut game = Game { board: start, earlier: Vec::new(), keys: Vec::new(), quiet, sans: Vec::new() };
     for text in moves.split(',').filter(|m| !m.is_empty()) {
         let mv = parse_uci_move(&game.board, text).ok().filter(|&m| game.board.is_legal(m))?;
         game.sans.push(display_san_move(&game.board, mv).to_string());
         game.earlier.push(game.board.hash_without_ep());
+        game.keys.push(repetition_key(&game.board));
+        let b = &game.board;
+        // Castling is written as the king capturing its own rook.
+        let capture = b.colors(!b.side_to_move()).has(mv.to);
+        let pawn = b.piece_on(mv.from) == Some(Piece::Pawn);
+        game.quiet = if capture || pawn { 0 } else { game.quiet + 1 };
         game.board.play(mv);
     }
     Some(game)
 }
 
+fn replay(moves: &str) -> Option<Game> {
+    replay_from(Board::default(), moves)
+}
+
 impl Game {
+    /// How often the current position has occurred, including now.
+    fn occurrences(&self) -> usize {
+        let key = repetition_key(&self.board);
+        1 + self.keys.iter().filter(|&&k| k == key).count()
+    }
+
+    /// The result ("1-0", "0-1", "1/2-1/2" or "*") and how it came about.
+    /// Threefold repetition and the fifty-move rule do not end the game: a
+    /// player may claim them (see `claim`). Fivefold repetition and the
+    /// 75-move rule do (FIDE 9.6).
     fn result(&self) -> (&'static str, &'static str) {
-        let key = self.board.hash_without_ep();
-        match self.board.status() {
-            GameStatus::Won if self.board.side_to_move() == Color::White => {
-                ("0-1", "Checkmate, Black wins")
-            }
-            GameStatus::Won => ("1-0", "Checkmate, White wins"),
-            GameStatus::Drawn if all_moves(&self.board).is_empty() => {
-                ("1/2-1/2", "Draw by stalemate")
-            }
-            GameStatus::Drawn => ("1/2-1/2", "Draw by the fifty-move rule"),
-            _ if insufficient_material(&self.board) => ("1/2-1/2", "Draw, not enough material"),
-            _ if self.earlier.iter().filter(|&&k| k == key).count() >= 2 => {
-                ("1/2-1/2", "Draw by repetition")
-            }
-            _ => ("*", ""),
+        if all_moves(&self.board).is_empty() {
+            return match (self.board.checkers().is_empty(), self.board.side_to_move()) {
+                (true, _) => ("1/2-1/2", "Draw by stalemate"),
+                (false, Color::White) => ("0-1", "Checkmate, Black wins"),
+                (false, Color::Black) => ("1-0", "Checkmate, White wins"),
+            };
+        }
+        if dead_position(&self.board) {
+            ("1/2-1/2", "Draw: neither side can checkmate")
+        } else if self.occurrences() >= 5 {
+            ("1/2-1/2", "Draw by fivefold repetition")
+        } else if self.quiet >= 150 {
+            ("1/2-1/2", "Draw by the 75-move rule")
+        } else {
+            ("*", "")
+        }
+    }
+
+    /// A draw either player may claim now (FIDE 9.2 and 9.3): "repetition"
+    /// when the position has occurred three times, "fifty" after 50 moves by
+    /// each side without a capture or pawn move, or "" for neither.
+    fn claim(&self) -> &'static str {
+        if self.result().0 != "*" {
+            ""
+        } else if self.occurrences() >= 3 {
+            "repetition"
+        } else if self.quiet >= 100 {
+            "fifty"
+        } else {
+            ""
         }
     }
 
@@ -82,9 +160,10 @@ impl Game {
         let legal = if result == "*" { all_moves(&self.board) } else { Vec::new() };
         let legal = legal.iter().map(|&m| display_uci_move(&self.board, m).to_string()).collect();
         format!(
-            r#"{{"fen":"{}","check":{},"result":"{result}","text":"{text}","legal":[{}],"sans":[{}]}}"#,
+            r#"{{"fen":"{}","check":{},"result":"{result}","text":"{text}","claim":"{}","legal":[{}],"sans":[{}]}}"#,
             self.board,
             !self.board.checkers().is_empty(),
+            self.claim(),
             quote(legal),
             quote(self.sans.clone())
         )
@@ -174,4 +253,93 @@ pub extern "C" fn output_len() -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn new_game() {
     ENGINE.with_borrow_mut(|engine| engine.searcher.new_game());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board(fen: &str) -> Board {
+        fen.parse().unwrap()
+    }
+
+    #[test]
+    fn dead_positions() {
+        let dead = |fen| dead_position(&board(fen));
+        assert!(dead("8/8/4k3/8/8/8/4K3/8 w - - 0 1"));
+        assert!(dead("8/8/4k3/8/8/2N5/4K3/8 w - - 0 1"));
+        assert!(dead("8/8/4k3/8/8/2B5/4K3/8 w - - 0 1"));
+        // Bishops on c1 and f8, both dark squares.
+        assert!(dead("5b2/8/4k3/8/8/8/4K3/2B5 w - - 0 1"));
+        // Opposite colours, two knights, or a pawn: checkmate is still possible.
+        assert!(!dead("2b5/8/4k3/8/8/8/4K3/2B5 w - - 0 1"));
+        assert!(!dead("8/8/4k3/8/8/2NN4/4K3/8 w - - 0 1"));
+        assert!(!dead("8/8/4k3/8/8/8/4KP2/8 w - - 0 1"));
+    }
+
+    #[test]
+    fn en_passant_counts_only_when_legal() {
+        // After 1.e4 no black pawn can capture en passant.
+        let b = replay("e2e4").unwrap().board;
+        assert!(b.en_passant().is_some());
+        assert_eq!(repetition_key(&b), b.hash_without_ep());
+        // After 1.e4 a6 2.e5 d5, exd6 is legal.
+        let b = replay("e2e4,a7a6,e4e5,d7d5").unwrap().board;
+        assert_ne!(repetition_key(&b), b.hash_without_ep());
+    }
+
+    const SHUFFLE: &str = "g1f3,g8f6,f3g1,f6g8,";
+
+    #[test]
+    fn threefold_is_claimed_and_fivefold_ends_the_game() {
+        let game = replay(&SHUFFLE.repeat(1)).unwrap();
+        assert_eq!((game.result().0, game.claim()), ("*", ""));
+        let game = replay(&SHUFFLE.repeat(2)).unwrap();
+        assert_eq!((game.result().0, game.claim()), ("*", "repetition"));
+        let game = replay(&SHUFFLE.repeat(4)).unwrap();
+        assert_eq!(game.result(), ("1/2-1/2", "Draw by fivefold repetition"));
+    }
+
+    #[test]
+    fn a_lost_en_passant_capture_makes_a_new_position() {
+        // After 2...d5 White could take en passant; after the knight moves the
+        // same pieces return without that right, so it is a different position.
+        let start = "e2e4,a7a6,e4e5,d7d5,";
+        let game = replay(&(start.to_owned() + &SHUFFLE.repeat(2))).unwrap();
+        assert_eq!(game.claim(), "");
+        let game = replay(&(start.to_owned() + &SHUFFLE.repeat(3))).unwrap();
+        assert_eq!(game.claim(), "repetition");
+    }
+
+    #[test]
+    fn fifty_moves_are_claimed_and_seventy_five_end_the_game() {
+        let at = |quiet: u32| {
+            let mut game = replay_from(board("8/8/4k3/8/8/2R5/4K3/8 w - - 0 80"), "").unwrap();
+            game.quiet = quiet;
+            game
+        };
+        assert_eq!((at(99).result().0, at(99).claim()), ("*", ""));
+        assert_eq!((at(100).result().0, at(100).claim()), ("*", "fifty"));
+        assert_eq!(at(150).result(), ("1/2-1/2", "Draw by the 75-move rule"));
+    }
+
+    #[test]
+    fn the_move_counter_goes_past_100_and_resets() {
+        let start = board("8/8/4k3/8/8/2R5/4K3/8 w - - 100 80");
+        let game = replay_from(start.clone(), "c3c4,e6d6").unwrap();
+        assert_eq!(game.quiet, 102);
+        assert_eq!(game.board.halfmove_clock(), 100);
+        let game = replay_from(board("8/8/4k3/8/8/2R5/4K3/2r5 w - - 100 80"), "c3c1").unwrap();
+        assert_eq!(game.quiet, 0);
+        // Castling is not a capture, though cozy-chess writes it as one.
+        let game = replay_from(board("4k3/8/8/8/8/8/8/R3K2R w KQ - 100 80"), "e1g1").unwrap();
+        assert_eq!(game.quiet, 101);
+    }
+
+    #[test]
+    fn checkmate_on_the_last_move_beats_the_75_move_rule() {
+        let mut game = replay_from(board("k7/8/1K6/8/8/8/8/7R w - - 99 120"), "h1h8").unwrap();
+        game.quiet = 150;
+        assert_eq!(game.result().0, "1-0");
+    }
 }
