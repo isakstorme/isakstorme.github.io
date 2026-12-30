@@ -24,8 +24,10 @@ thinks, and supplies the clock and random numbers the engine needs.
 
 `play/stormefish.wasm` is not in the repository: GitHub builds it when it
 publishes the site. To update the engine, change `rev` in `engine/Cargo.toml` to
-a newer Stormefish commit and open a pull request; merging it publishes the new
-engine.
+a newer Stormefish commit, copy `lichess/own.book` from there to
+`engine/own.book`, change the version in `play/index.html`, and open a pull
+request; merging it publishes the new engine. `own.book` holds the openings that
+the engine plays without thinking, as it does on Lichess.
 
 ## Building it locally
 

@@ -67,8 +67,13 @@
   <aside>
     <h1>You vs Stormefish</h1>
     <p class="note">The engine runs in your browser, compiled to WebAssembly from
-      <a href="https://github.com/isakstorme/stormefish">its Rust source</a>.</p>
-    <p id="status" aria-live="polite"></p>
+      <a href="https://github.com/isakstorme/stormefish">its Rust source</a>. This is version 4.5, a download of about 6 MB. Its neural network
+      contains information from the
+      <a href="https://storage.lczero.org/files/training_data/">Leela Chess Zero training data</a>,
+      made available under the
+      <a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database License</a>, as converted by the
+      <a href="https://huggingface.co/datasets/official-stockfish/master-binpacks">Stockfish project</a>.</p>
+    <p id="status" aria-live="polite">Loading the engine…</p>
     <div class="row actions">
       <button id="draw">Offer draw</button>
       <button id="claim" disabled>Claim draw</button>
