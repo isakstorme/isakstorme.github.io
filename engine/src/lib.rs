@@ -23,10 +23,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cozy_chess::util::{display_san_move, display_uci_move, parse_uci_move};
-use cozy_chess::{BitBoard, Board, Color, Piece, Rank, Square};
-use stormefish::book::Book;
-use stormefish::search::{Searcher, all_moves};
+use cozy_chess::{BitBoard, Board, Color, Move, Piece, Rank, Square};
+use stormefish::position::Position;
+use stormefish::search::Searcher;
+use stormefish::searched_book::SearchedBook;
 use stormefish::time::Limits;
+
+/// The openings that Stormefish also plays on Lichess: a copy of its `lichess/own.book`.
+const BOOK: &str = include_str!("../own.book");
 
 /// Search table size in MB: plenty for a few seconds, small enough for phones.
 const HASH_MB: usize = 32;
@@ -37,12 +41,19 @@ const OVERHEAD_MS: u64 = 30;
 
 // The game's referee follows FIDE's Laws of Chess. The engine's own idea of
 // draws (in Stormefish's search) is looser on purpose; here it must be exact.
+// The referee uses cozy-chess, and the engine has its own board, `Position`.
+
+fn all_moves(board: &Board) -> Vec<Move> {
+    let mut all = Vec::new();
+    board.generate_moves(|moves| {
+        all.extend(moves);
+        false
+    });
+    all
+}
 
 struct Game {
     board: Board,
-    /// `hash_without_ep` of every earlier position, as Stormefish's search
-    /// expects them.
-    earlier: Vec<u64>,
     /// `repetition_key` of every earlier position, for the repetition rules.
     keys: Vec<u64>,
     /// Half-moves since the last capture or pawn move. cozy-chess's own
@@ -87,11 +98,10 @@ fn dead_position(board: &Board) -> bool {
 
 fn replay_from(start: Board, moves: &str) -> Option<Game> {
     let quiet = start.halfmove_clock() as u32;
-    let mut game = Game { board: start, earlier: Vec::new(), keys: Vec::new(), quiet, sans: Vec::new() };
+    let mut game = Game { board: start, keys: Vec::new(), quiet, sans: Vec::new() };
     for text in moves.split(',').filter(|m| !m.is_empty()) {
         let mv = parse_uci_move(&game.board, text).ok().filter(|&m| game.board.is_legal(m))?;
         game.sans.push(display_san_move(&game.board, mv).to_string());
-        game.earlier.push(game.board.hash_without_ep());
         game.keys.push(repetition_key(&game.board));
         let b = &game.board;
         // Castling is written as the king capturing its own rook.
@@ -105,6 +115,18 @@ fn replay_from(start: Board, moves: &str) -> Option<Game> {
 
 fn replay(moves: &str) -> Option<Game> {
     replay_from(Board::default(), moves)
+}
+
+/// The same game on the engine's own board, with the hash of every earlier position.
+fn replay_for_engine(moves: &str) -> Option<(Position, Vec<u64>)> {
+    let mut board = Position::default();
+    let mut earlier = Vec::new();
+    for text in moves.split(',').filter(|m| !m.is_empty()) {
+        let mv = board.parse_move(text)?;
+        earlier.push(board.hash());
+        board.play(mv);
+    }
+    Some((board, earlier))
 }
 
 impl Game {
@@ -172,7 +194,7 @@ impl Game {
 
 struct Engine {
     searcher: Searcher,
-    book: Book,
+    book: SearchedBook,
     input: Vec<u8>,
     output: String,
 }
@@ -180,17 +202,17 @@ struct Engine {
 thread_local! {
     static ENGINE: RefCell<Engine> = RefCell::new(Engine {
         searcher: Searcher::new(HASH_MB, Arc::default()),
-        book: Book::embedded(),
+        book: SearchedBook::parse(BOOK).expect("own.book is valid"),
         input: Vec::new(),
         output: String::new(),
     });
 }
 
 /// Replays the moves in the input buffer and stores `respond`'s answer.
-fn answer(len: usize, respond: impl FnOnce(&mut Engine, Option<Game>) -> String) -> *const u8 {
+fn answer(len: usize, respond: impl FnOnce(&mut Engine, &str) -> String) -> *const u8 {
     ENGINE.with_borrow_mut(|engine| {
         let moves = String::from_utf8_lossy(&engine.input[..len.min(engine.input.len())]).into_owned();
-        engine.output = respond(engine, replay(&moves));
+        engine.output = respond(engine, &moves);
         engine.output.as_ptr()
     })
 }
@@ -205,7 +227,7 @@ pub extern "C" fn input(len: usize) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn state(len: usize) -> *const u8 {
-    answer(len, |_, game| match game {
+    answer(len, |_, moves| match replay(moves) {
         Some(game) => game.json(),
         None => r#"{"error":"illegal move"}"#.to_owned(),
     })
@@ -213,16 +235,17 @@ pub extern "C" fn state(len: usize) -> *const u8 {
 
 /// The engine's move within `limits`: from the book, or from a search.
 fn reply(len: usize, limits: Limits) -> *const u8 {
-    answer(len, |engine, game| match game {
-        Some(game) if game.result().0 == "*" => {
-            let mv = engine.book.pick(&game.board).or_else(|| {
-                engine.searcher.search(&game.board, &game.earlier, &limits).map(|r| r.0)
-            });
-            let mv = mv.map(|m| display_uci_move(&game.board, m).to_string()).unwrap_or_default();
-            format!(r#"{{"move":"{mv}"}}"#)
+    answer(len, |engine, moves| {
+        let (Some(game), Some((board, earlier))) = (replay(moves), replay_for_engine(moves)) else {
+            return r#"{"error":"illegal move"}"#.to_owned();
+        };
+        if game.result().0 != "*" {
+            return r#"{"move":""}"#.to_owned();
         }
-        Some(_) => r#"{"move":""}"#.to_owned(),
-        None => r#"{"error":"illegal move"}"#.to_owned(),
+        let mv = engine.book.pick(&board, &earlier);
+        let mv = mv.or_else(|| engine.searcher.search(&board, &earlier, &limits));
+        let mv = mv.map(|(mv, _)| mv.to_string()).unwrap_or_default();
+        format!(r#"{{"move":"{mv}"}}"#)
     })
 }
 
@@ -286,6 +309,32 @@ mod tests {
         // After 1.e4 a6 2.e5 d5, exd6 is legal.
         let b = replay("e2e4,a7a6,e4e5,d7d5").unwrap().board;
         assert_ne!(repetition_key(&b), b.hash_without_ep());
+    }
+
+    #[test]
+    fn both_boards_agree() {
+        // Castling on both sides, en passant and a promotion with capture.
+        let moves = "e2e4,g8f6,e4e5,d7d5,e5d6,g7g6,d6c7,f8g7,c7b8n,e8g8,g1f3,b7b6,f1e2,c8b7,e1g1";
+        for n in 0..=moves.split(',').count() {
+            let part = moves.split(',').take(n).collect::<Vec<_>>().join(",");
+            let game = replay(&part).unwrap();
+            let (board, earlier) = replay_for_engine(&part).unwrap();
+            assert_eq!(earlier.len(), n);
+            let mut ours: Vec<String> = board.legal_moves().iter().map(|m| m.to_string()).collect();
+            let mut theirs: Vec<String> = all_moves(&game.board)
+                .iter()
+                .map(|&m| display_uci_move(&game.board, m).to_string())
+                .collect();
+            ours.sort();
+            theirs.sort();
+            assert_eq!(ours, theirs, "after {part}");
+        }
+    }
+
+    #[test]
+    fn the_book_is_valid() {
+        let book = SearchedBook::parse(BOOK).unwrap();
+        assert!(book.pick(&Position::default(), &[]).is_some());
     }
 
     const SHUFFLE: &str = "g1f3,g8f6,f3g1,f6g8,";

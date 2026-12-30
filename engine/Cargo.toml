@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 # The engine, pinned to a commit of its main branch. To update the website's
 # engine, change rev and run build.sh.
-stormefish = { git = "https://github.com/isakstorme/stormefish", rev = "032725a211edf4276c7bfefa7f33ebb19131a68a" }
+stormefish = { git = "https://github.com/isakstorme/stormefish", rev = "4c84437a357ad602c1c3ff0377efda257139892e" }
 cozy-chess = { version = "0.3.4", features = ["std"] }
 
 [profile.release]
